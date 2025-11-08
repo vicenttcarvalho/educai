@@ -1,103 +1,204 @@
-import Image from "next/image";
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+import axios from "axios";
+import { toast } from "sonner";
+
+// Componentes filhos
+import { InputSource } from "@/components/input-source";
+import { PromptSelector } from "@/components/prompt-selector";
+import { ResultDisplay } from "@/components/result-display";
+import { ProcessingStatus } from "@/components/processing-status";
+
+// Componentes da UI
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { FileText } from "lucide-react";
+
+// URL do servidor backend Flask
+const API_URL = "http://127.0.0.1:5000";
+
+// Defina a interface para o payload da requisição
+interface GeneratePayload {
+  task: 'summary' | 'exercises' | 'correction';
+  transcription: string;
+  userInput?: string;
+  model: string;
+}
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  // --- ESTADO CENTRALIZADO ---
+  const [transcription, setTranscription] = useState<string>("");
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStep, setProcessingStep] = useState("");
+  const [results, setResults] = useState<{
+    summary?: string;
+    exercises?: string;
+    correction?: string;
+  }>({});
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  const [selectedModel, setSelectedModel] = useState<string>("gemini");
+
+  const resultsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isProcessing && resultsRef.current) {
+      resultsRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }
+  }, [results, isProcessing]); // <-- Dispara quando 'results' OU 'isProcessing' mudam
+
+  // --- FUNÇÕES DE LÓGICA E API ---
+  const startProcessing = (stepMessage: string) => {
+    setIsProcessing(true);
+    setProcessingStep(stepMessage);
+  };
+
+  const finishProcessing = () => {
+    setIsProcessing(false);
+    setProcessingStep("");
+  };
+
+  const handleProcessUrl = async (url: string) => {
+    if (!url || !url.includes("youtube.com")) {
+      toast.error("URL Inválida", { description: "Por favor, insira um link válido do YouTube." });
+      return;
+    }
+    setResults({});
+    setTranscription("");
+    startProcessing("Baixando e transcrevendo via URL... Isso pode levar um minuto.");
+    try {
+      const response = await axios.post(`${API_URL}/api/process-video`, { url });
+      setTranscription(response.data.transcription);
+      toast.success("Transcrição da URL concluída!");
+    } catch (error) {
+      console.error("Erro ao processar URL:", error);
+      toast.error("Falha na Comunicação", { description: "Não foi possível processar a URL." });
+    } finally {
+      finishProcessing();
+    }
+  };
+
+  const handleProcessFile = async (file: File) => {
+    setResults({});
+    setTranscription("");
+    startProcessing("Fazendo upload e transcrevendo o arquivo...");
+    try {
+      const formData = new FormData();
+      formData.append("video", file);
+      const response = await axios.post(`${API_URL}/api/upload-video`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setTranscription(response.data.transcription);
+      toast.success("Transcrição do arquivo concluída!");
+    } catch (error) {
+      console.error("Erro ao processar arquivo:", error);
+      toast.error("Erro no Upload", { description: "Verifique se o endpoint '/api/upload-video' está funcionando no backend." });
+    } finally {
+      finishProcessing();
+    }
+  };
+
+  const handleGenerateContent = async (
+    task: 'summary' | 'exercises' | 'correction',
+    userInput?: string
+  ) => {
+    if (!transcription) {
+      toast.warning("Ação inválida", { description: "É preciso ter uma transcrição primeiro." });
+      return;
+    }
+    const taskName = { summary: "resumo", exercises: "exercícios", correction: "correção" }[task];
+    startProcessing(`Gerando ${taskName} com a IA...`);
+    try {
+      // Cria o payload tipado
+      const payload: GeneratePayload = {
+        task,
+        transcription,
+        userInput,
+        model: selectedModel,
+      };
+      const response = await axios.post(`${API_URL}/api/generate`, payload);
+      setResults(prev => ({ ...prev, [task]: response.data.result }));
+      toast.success(`${taskName.charAt(0).toUpperCase() + taskName.slice(1)} gerado com sucesso!`);
+
+    } catch (error) {
+      console.error("Erro ao gerar conteúdo:", error);
+      toast.error("Falha na IA", { description: "Não foi possível gerar o conteúdo." });
+    } finally {
+      finishProcessing();
+    }
+  };
+
+  // --- RENDERIZAÇÃO DO COMPONENTE ---
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
+      <div className="max-w-4xl mx-auto space-y-8">
+
+        {/* Header */}
+        <header className="w-full bg-blue-600 p-6 text-white shadow-md relative overflow-hidden">
+          <div className="max-w-4xl mx-auto flex justify-between items-center">
+
+            <div className="space-y-1 z-10">
+              <img
+                src="educai-logo.png"
+                alt="Logo EducAi"
+                className="h-12 md:h-14"
+              />
+
+              {/* Slogan */}
+              <p className="text-lg text-blue-100">
+                IA para criar conteúdo educacional <br /> a partir de vídeos de programação
+              </p>
+            </div>
+
+            <div className="absolute top-1 right-0 -mt-0 -mr-1 opacity-100 z-0 pointer-events-none">
+              <img
+                src="ai-generative.png"
+                alt="AI generative image"
+                className="w-38 h-38"
+              />
+            </div>
+          </div>
+        </header>
+
+        {/* Bloco 1: Entrada de Dados e Seletor de IA */}
+        <div className="space-y-6">
+          <InputSource
+            onProcessUrl={handleProcessUrl}
+            onProcessFile={handleProcessFile}
+            isProcessing={isProcessing}
+          />
+          {isProcessing && <ProcessingStatus step={processingStep} />}
+          {transcription && !isProcessing && (
+            <Card className="animate-in fade-in-50">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><FileText /> Transcrição</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="max-h-40 overflow-y-auto bg-gray-50 p-3 rounded-md text-sm">{transcription}</div>
+              </CardContent>
+            </Card>
+          )}
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+
+        {/* Bloco 2: Ações da IA (só aparece se houver transcrição) */}
+        {
+          transcription && (
+            <PromptSelector onGenerate={handleGenerateContent} isProcessing={isProcessing} />
+          )
+        }
+
+        {/* Bloco 3: Resultados (só aparece se houver resultados) */}
+        {
+          Object.values(results).some(value => value) && (
+            <div ref={resultsRef}>
+              <ResultDisplay results={results} />
+            </div>
+          )
+        }
+
+      </div >
+    </div >
   );
 }
